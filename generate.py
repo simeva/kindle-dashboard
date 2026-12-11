@@ -28,6 +28,8 @@ ENGLAND_ID = "448"
 # Footer area on the right is left blank; the Kindle prints battery % there with fbink.
 FOOTER_H = 56
 
+WEATHER_CACHE_URL = "https://simeva.github.io/kindle-dashboard/weather.json"
+
 URLS = {
     "weather": (
         "https://api.open-meteo.com/v1/forecast?latitude=51.7537&longitude=-0.4693"
@@ -100,8 +102,7 @@ WMO = {
 }
 
 
-def get_weather():
-    d = fetch_json(URLS["weather"])
+def parse_weather(d, fetched_at=None, stale=False):
     cur = d["current"]
     daily = d["daily"]
     days = []
@@ -113,6 +114,15 @@ def get_weather():
             "lo": round(daily["temperature_2m_min"][i]),
             "rain": daily["precipitation_probability_max"][i],
         })
+    # Prefer Open-Meteo's observation time; fall back to when we fetched.
+    obs = cur.get("time")
+    if obs:
+        as_of = datetime.fromisoformat(obs).replace(tzinfo=UK) if "T" in obs else fetched_at
+        # Open-Meteo returns local time without offset when timezone=Europe/London
+        if isinstance(as_of, str):
+            as_of = datetime.strptime(obs, "%Y-%m-%dT%H:%M").replace(tzinfo=UK)
+    else:
+        as_of = fetched_at
     return {
         "temp": round(cur["temperature_2m"]),
         "feels": round(cur["apparent_temperature"]),
@@ -126,7 +136,34 @@ def get_weather():
         "sunrise": daily["sunrise"][0][-5:],
         "sunset": daily["sunset"][0][-5:],
         "days": days,
+        "as_of": as_of,
+        "stale": stale,
+        "raw": d,
     }
+
+
+def get_weather():
+    now = datetime.now(UK)
+    try:
+        d = fetch_json(URLS["weather"])
+        return parse_weather(d, fetched_at=now, stale=False)
+    except Exception as primary:
+        print("WARN live weather failed: %s; trying cached weather.json" % primary, file=sys.stderr)
+        try:
+            cached = fetch_json(WEATHER_CACHE_URL)
+            raw = cached.get("raw") or cached
+            as_of = cached.get("as_of")
+            wx = parse_weather(raw, fetched_at=now, stale=True)
+            if as_of:
+                try:
+                    wx["as_of"] = datetime.fromisoformat(as_of)
+                    if wx["as_of"].tzinfo is None:
+                        wx["as_of"] = wx["as_of"].replace(tzinfo=UK)
+                except ValueError:
+                    pass
+            return wx
+        except Exception as secondary:
+            raise RuntimeError("live and cached weather failed: %s / %s" % (primary, secondary))
 
 
 def ordinal(n):
@@ -463,7 +500,12 @@ def draw_weather(d, y, wx):
     d.text((x, y + 60), "High %d°  Low %d°" % (wx["hi"], wx["lo"]), font=font(34), fill=DARK)
     d.text((x, y + 102), "Feels %d°  ·  Wind %d mph  ·  Rain today %s%%" % (wx["feels"], wx["wind"], wx["rain"]),
            font=font(28), fill=DARK)
-    d.text((x, y + 138), "Sunrise %s  ·  Sunset %s" % (wx["sunrise"], wx["sunset"]), font=font(28), fill=DARK)
+    as_of = wx["as_of"].strftime("%H:%M") if wx.get("as_of") else "—"
+    age = "as of %s" % as_of
+    if wx.get("stale"):
+        age += " (stale)"
+    d.text((x, y + 138), "Sunrise %s  ·  Sunset %s  ·  %s" % (wx["sunrise"], wx["sunset"], age),
+           font=font(28), fill=DARK)
     y += 180
 
     col_w = (W - 2 * MARGIN) // 3
@@ -668,7 +710,7 @@ def render_dashboard(now):
     draw_news(d, y + 16, news)
     draw_footer(d, now)
     ok = sum(x is not None for x in (wx, st, results, fixtures, leaders, england, news))
-    return img, ok, {"weather": wx is not None}
+    return img, ok, {"weather": wx is not None, "weather_data": wx}
 
 
 def render_sleep():
@@ -697,10 +739,18 @@ def main():
         print("ERROR: every data source failed; not publishing", file=sys.stderr)
         return 1
     if not flags["weather"]:
-        print("ERROR: weather fetch failed; not publishing so the previous image stays live", file=sys.stderr)
+        print("ERROR: no live or cached weather; not publishing", file=sys.stderr)
         return 1
     save(dash, os.path.join(args.out, "dashboard.png"))
     save(render_sleep(), os.path.join(args.out, "sleep.png"))
+    wx = flags.get("weather_data")
+    if wx and wx.get("raw"):
+        with open(os.path.join(args.out, "weather.json"), "w") as fh:
+            json.dump({
+                "as_of": wx["as_of"].isoformat() if wx.get("as_of") else None,
+                "stale": bool(wx.get("stale")),
+                "raw": wx["raw"],
+            }, fh)
     with open(os.path.join(args.out, "index.html"), "w") as fh:
         fh.write('<!doctype html><title>Kindle dashboard</title>'
                  '<p>Updated %s</p><img src="dashboard.png" width="536"> <img src="sleep.png" width="536">'
