@@ -556,7 +556,8 @@ HA_NAMES = {"H": "Home", "A": "Away", "N": "Neutral"}
 
 
 def draw_england(d, y, eng):
-    draw_england_flag(d, MARGIN + d.textlength("ENGLAND MEN", font=font(30, bold=True)) + 16, y + 2)
+    # Centred on the same column as the weather icon and club crest; stays within the title row.
+    draw_england_flag(d, W - MARGIN - 75 - 32, y, w=64, h=40)
     y = section_title(d, y, "England men")
     if not eng:
         return unavailable(d, y, "England")
