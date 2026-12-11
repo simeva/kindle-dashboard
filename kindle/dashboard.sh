@@ -4,7 +4,8 @@
 # DontUseFBInk
 
 # Low-power e-ink dashboard for Kindle Paperwhite 4 (5.18.x, SpiderCat).
-# Exit: press the power button while the dashboard is sleeping.
+# Exit: press the power button while the dashboard is sleeping,
+# or open the "Restore Kindle" scriptlet, or create /mnt/us/dashboard/STOP.
 
 BASE_URL="https://simeva.github.io/kindle-dashboard"
 DASH_URL="$BASE_URL/dashboard.png"
@@ -19,12 +20,14 @@ UK_TZ="GMT0BST,M3.5.0/1,M10.5.0"
 DIR=/mnt/us/dashboard
 LOG="$DIR/dashboard.log"
 PIDFILE=/tmp/kindle-dashboard.pid
+CLEANING=0
 
 mkdir -p "$DIR"
 
 # Detach so stopping the GUI (which launched this scriptlet) doesn't kill us.
 if [ "$1" != "--daemon" ]; then
     cp "$0" "$DIR/dashboard-run.sh"
+    sync
     nohup sh "$DIR/dashboard-run.sh" --daemon >/dev/null 2>&1 &
     exit 0
 fi
@@ -37,6 +40,7 @@ echo $$ > "$PIDFILE"
 log() {
     [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 200000 ] && mv "$LOG" "$LOG.old"
     echo "$(date -u '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
+    sync
 }
 
 FBINK=""
@@ -45,8 +49,16 @@ for f in "$(command -v fbink 2>/dev/null)" /mnt/us/libkh/bin/fbink /usr/bin/fbin
     [ -n "$f" ] && [ -x "$f" ] && FBINK="$f" && break
 done
 
-RTC=/sys/class/rtc/rtc1/wakealarm
-[ -w "$RTC" ] || RTC=/sys/class/rtc/rtc0/wakealarm
+pick_rtc() {
+    for r in /sys/class/rtc/rtc1/wakealarm /sys/class/rtc/rtc0/wakealarm; do
+        if [ -w "$r" ]; then
+            echo "$r"
+            return 0
+        fi
+    done
+    echo ""
+}
+RTC=$(pick_rtc)
 
 WIFI_WAS=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null || echo 1)
 
@@ -106,25 +118,41 @@ fetch_png() {
     return 1
 }
 
-cleanup() {
-    log "exiting to normal Kindle"
-    [ -w "$RTC" ] && echo 0 > "$RTC"
+restore_gui() {
     lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
+    # Try every known way to bring the Kindle UI back on 5.18.x.
+    start lab126_gui 2>/dev/null
+    sleep 1
+    initctl start lab126_gui 2>/dev/null
+    sleep 1
+    start framework 2>/dev/null
+    initctl start framework 2>/dev/null
+    # Belt and braces: ask powerd to wake the UI if it is still blank.
+    lipc-set-prop com.lab126.powerd wakeUp 1 2>/dev/null
+}
+
+cleanup() {
+    [ "$CLEANING" = 1 ] && exit 0
+    CLEANING=1
+    trap - EXIT INT TERM HUP
+    log "exiting to normal Kindle"
+    [ -n "$RTC" ] && [ -w "$RTC" ] && echo 0 > "$RTC"
     lipc-set-prop com.lab126.cmd wirelessEnable "$WIFI_WAS" 2>/dev/null
-    rm -f "$PIDFILE"
+    rm -f "$PIDFILE" "$DIR/STOP"
     [ -n "$FBINK" ] && "$FBINK" -q -c -f -m -y 20 "Returning to Kindle..."
-    start lab126_gui
+    restore_gui
+    sync
     exit 0
 }
-trap cleanup INT TERM
+trap cleanup EXIT INT TERM HUP
 
-log "starting (fbink=${FBINK:-none}, rtc=$RTC)"
-stop lab126_gui
+log "starting (fbink=${FBINK:-none}, rtc=${RTC:-none}, pid=$$)"
+stop lab126_gui 2>/dev/null
 sleep 3
 lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
 
 while :; do
-    [ -f "$DIR/STOP" ] && rm -f "$DIR/STOP" && cleanup
+    [ -f "$DIR/STOP" ] && cleanup
 
     now_min=$(uk_minutes)
     if [ "$now_min" -ge "$DAY_START" ] && [ "$now_min" -lt "$DAY_END" ]; then
@@ -141,12 +169,14 @@ while :; do
                 log "drew dashboard"
             else
                 log "dashboard fetch failed; keeping previous image"
+                [ -f "$DIR/dashboard.png" ] && draw "$DIR/dashboard.png" && draw_battery
             fi
         else
             fetch_png "$SLEEP_URL" "$DIR/sleep.png" || log "sleep fetch failed"
         fi
     else
         log "wifi did not connect; keeping previous image"
+        [ "$mode" = day ] && [ -f "$DIR/dashboard.png" ] && draw "$DIR/dashboard.png" && draw_battery
     fi
     wifi_off
 
@@ -169,22 +199,36 @@ while :; do
     wait_s=$(( (next - now_min) * 60 - secs_into_min ))
     [ "$wait_s" -lt 60 ] && wait_s=60
     target=$(( $(date +%s) + wait_s ))
-    log "sleeping ${wait_s}s"
+    log "sleeping ${wait_s}s (rtc=${RTC:-none})"
 
     while [ "$(date +%s)" -lt "$target" ]; do
-        echo 0 > "$RTC"
-        echo "$target" > "$RTC"
+        remaining=$(( target - $(date +%s) ))
+        [ "$remaining" -lt 1 ] && break
+
+        if [ -n "$RTC" ] && [ -w "$RTC" ]; then
+            echo 0 > "$RTC" 2>/dev/null
+            # Relative wake is more reliable than absolute epoch on some Kindles.
+            echo "+$remaining" > "$RTC" 2>/dev/null || echo "$target" > "$RTC" 2>/dev/null
+            log "armed rtc +${remaining}s"
+        fi
+
         t0=$(date +%s)
         if echo mem > /sys/power/state 2>/dev/null; then
             t1=$(date +%s)
-            # Woken well before the alarm by something other than an aborted suspend: power button = exit.
-            if [ $((t1 - t0)) -gt 10 ] && [ "$t1" -lt $((target - 60)) ]; then
+            slept=$((t1 - t0))
+            log "woke after ${slept}s (target remaining $((target - t1))s)"
+            # Woken well before the alarm: power button = exit.
+            if [ "$slept" -gt 10 ] && [ "$t1" -lt $((target - 60)) ]; then
                 log "woken early by user"
                 cleanup
             fi
-            [ $((t1 - t0)) -le 10 ] && sleep 30
+            # Suspend aborted immediately (USB power, etc.).
+            if [ "$slept" -le 10 ]; then
+                log "suspend aborted; idling 30s"
+                sleep 30
+            fi
         else
-            # Suspend refused (e.g. on USB power); idle instead.
+            log "suspend refused; idling 60s (unplug USB for real sleep)"
             sleep 60
         fi
     done
