@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import os
 import sys
 import textwrap
@@ -27,7 +28,7 @@ URLS = {
     "weather": (
         "https://api.open-meteo.com/v1/forecast?latitude=51.7537&longitude=-0.4693"
         "&timezone=Europe%2FLondon"
-        "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m"
+        "&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,is_day"
         "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset"
         "&wind_speed_unit=mph&forecast_days=4"
     ),
@@ -90,6 +91,8 @@ def get_weather():
         "feels": round(cur["apparent_temperature"]),
         "wind": round(cur["wind_speed_10m"]),
         "desc": WMO.get(cur["weather_code"], "—"),
+        "code": cur["weather_code"],
+        "is_day": bool(cur.get("is_day", 1)),
         "hi": round(daily["temperature_2m_max"][0]),
         "lo": round(daily["temperature_2m_min"][0]),
         "rain": daily["precipitation_probability_max"][0],
@@ -325,10 +328,97 @@ def unavailable(d, y, what):
     return y + 50
 
 
+def icon_kind(code):
+    if code in (0, 1):
+        return "clear"
+    if code == 2:
+        return "partly"
+    if code == 3:
+        return "cloud"
+    if code in (45, 48):
+        return "fog"
+    if 51 <= code <= 57:
+        return "drizzle"
+    if code in (80, 81, 82):
+        return "showers"
+    if 61 <= code <= 67:
+        return "rain"
+    if 71 <= code <= 77 or code in (85, 86):
+        return "snow"
+    if code >= 95:
+        return "thunder"
+    return "cloud"
+
+
+def draw_sun(d, cx, cy, r):
+    for i in range(8):
+        a = math.pi / 4 * i
+        d.line([cx + math.cos(a) * r * 1.35, cy + math.sin(a) * r * 1.35,
+                cx + math.cos(a) * r * 1.85, cy + math.sin(a) * r * 1.85], fill=BLACK, width=max(3, r // 6))
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=BLACK)
+
+
+def draw_moon(d, cx, cy, r):
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=BLACK)
+    o = int(r * 0.55)
+    d.ellipse([cx - r + o, cy - r - o // 3, cx + r + o, cy + r - o // 3], fill=WHITE)
+
+
+def draw_cloud(d, cx, cy, w, outline=6):
+    """Cloud centred on (cx, cy), width w, drawn as a black outline filled white."""
+    h = w * 0.55
+    parts = lambda g: [
+        ("e", [cx - w * 0.50 + g, cy - h * 0.05 + g, cx - w * 0.10 - g, cy + h * 0.50 - g]),
+        ("e", [cx - w * 0.30 + g, cy - h * 0.50 + g, cx + w * 0.15 - g, cy + h * 0.30 - g]),
+        ("e", [cx + w * 0.00 + g, cy - h * 0.25 + g, cx + w * 0.45 - g, cy + h * 0.50 - g]),
+        ("r", [cx - w * 0.30 + g, cy + h * 0.10 + g, cx + w * 0.25 - g, cy + h * 0.50 - g]),
+    ]
+    for fill, g in ((BLACK, 0), (WHITE, outline)):
+        for kind, box in parts(g):
+            (d.ellipse if kind == "e" else d.rectangle)(box, fill=fill)
+    d.rectangle([cx - w * 0.25, cy - h * 0.05, cx + w * 0.20, cy + h * 0.50 - outline], fill=WHITE)
+    return cy + h * 0.50
+
+
+def draw_weather_icon(d, cx, cy, size, code, is_day=True):
+    kind = icon_kind(code)
+    r = size // 5
+    if kind == "clear":
+        (draw_sun if is_day else draw_moon)(d, cx, cy, int(size * 0.26))
+        return
+    if kind == "fog":
+        for i, frac in enumerate((0.9, 0.7, 0.9, 0.6)):
+            yy = cy - size * 0.3 + i * size * 0.2
+            d.line([cx - size * 0.4 * frac, yy, cx + size * 0.4 * frac, yy], fill=BLACK, width=8)
+        return
+    cloud_y = cy - size * 0.12 if kind not in ("cloud", "partly") else cy
+    if kind in ("partly", "showers"):
+        sx, sy = cx - size * 0.18, cloud_y - size * 0.18
+        (draw_sun if is_day else draw_moon)(d, int(sx), int(sy), r)
+    bottom = draw_cloud(d, cx + size * 0.05, cloud_y, size * 0.85)
+    if kind in ("rain", "showers", "drizzle"):
+        n, length = (3, size * 0.12) if kind == "drizzle" else (4, size * 0.22)
+        for i in range(n):
+            x = cx - size * 0.25 + i * size * 0.5 / max(1, n - 1)
+            d.line([x + length * 0.35, bottom + 10, x, bottom + 10 + length], fill=BLACK, width=6)
+    elif kind == "snow":
+        for i in range(3):
+            x, yy, s = cx - size * 0.22 + i * size * 0.22, bottom + 24 + (i % 2) * 14, 9
+            for a in (0, 60, 120):
+                t = math.radians(a)
+                d.line([x - math.cos(t) * s, yy - math.sin(t) * s, x + math.cos(t) * s, yy + math.sin(t) * s],
+                       fill=BLACK, width=4)
+    elif kind == "thunder":
+        x0, y0 = cx, bottom + 4
+        d.polygon([(x0 + 6, y0), (x0 - 18, y0 + 34), (x0 - 2, y0 + 34), (x0 - 12, y0 + 62),
+                   (x0 + 20, y0 + 22), (x0 + 4, y0 + 22), (x0 + 14, y0)], fill=BLACK)
+
+
 def draw_weather(d, y, wx):
     y = section_title(d, y, "Hemel Hempstead")
     if not wx:
         return unavailable(d, y, "Weather") + 20
+    draw_weather_icon(d, W - MARGIN - 72, y + 62, 150, wx["code"], wx["is_day"])
     big = font(150, bold=True)
     temp = "%d°" % wx["temp"]
     d.text((MARGIN - 6, y - 18), temp, font=big, fill=BLACK)
