@@ -1,0 +1,191 @@
+#!/bin/sh
+# Name: Dashboard
+# Author: Simon
+# DontUseFBInk
+
+# Low-power e-ink dashboard for Kindle Paperwhite 4 (5.18.x, SpiderCat).
+# Exit: press the power button while the dashboard is sleeping.
+
+BASE_URL="https://simeva.github.io/kindle-dashboard"
+DASH_URL="$BASE_URL/dashboard.png"
+SLEEP_URL="$BASE_URL/sleep.png"
+
+DAY_START=390    # 06:30, minutes after midnight UK time
+DAY_END=1380     # 23:00
+INTERVAL=30      # minutes
+WIFI_TIMEOUT=45  # seconds
+
+UK_TZ="GMT0BST,M3.5.0/1,M10.5.0"
+DIR=/mnt/us/dashboard
+LOG="$DIR/dashboard.log"
+PIDFILE=/tmp/kindle-dashboard.pid
+
+mkdir -p "$DIR"
+
+# Detach so stopping the GUI (which launched this scriptlet) doesn't kill us.
+if [ "$1" != "--daemon" ]; then
+    cp "$0" "$DIR/dashboard-run.sh"
+    nohup sh "$DIR/dashboard-run.sh" --daemon >/dev/null 2>&1 &
+    exit 0
+fi
+
+if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    exit 0
+fi
+echo $$ > "$PIDFILE"
+
+log() {
+    [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 200000 ] && mv "$LOG" "$LOG.old"
+    echo "$(date -u '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"
+}
+
+FBINK=""
+for f in "$(command -v fbink 2>/dev/null)" /mnt/us/libkh/bin/fbink /usr/bin/fbink /usr/local/bin/fbink \
+         /mnt/us/extensions/MRInstaller/bin/KHF/fbink /mnt/us/koreader/fbink; do
+    [ -n "$f" ] && [ -x "$f" ] && FBINK="$f" && break
+done
+
+RTC=/sys/class/rtc/rtc1/wakealarm
+[ -w "$RTC" ] || RTC=/sys/class/rtc/rtc0/wakealarm
+
+WIFI_WAS=$(lipc-get-prop com.lab126.cmd wirelessEnable 2>/dev/null || echo 1)
+
+uk_minutes() {
+    set -- $(TZ="$UK_TZ" date '+%H %M')
+    echo $(( ${1#0} * 60 + ${2#0} ))
+}
+
+battery() {
+    b=$(lipc-get-prop com.lab126.powerd battLevel 2>/dev/null)
+    [ -z "$b" ] && b=$(gasgauge-info -c 2>/dev/null | tr -dc '0-9')
+    [ -z "$b" ] && b=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | head -n 1)
+    echo "$b"
+}
+
+draw() {
+    img="$1"
+    if [ -n "$FBINK" ]; then
+        "$FBINK" -q -c -f -g file="$img"
+    else
+        eips -c
+        eips -f -g "$img"
+    fi
+}
+
+draw_battery() {
+    b=$(battery)
+    [ -n "$b" ] && [ -n "$FBINK" ] && "$FBINK" -q -S 3 -x -16 -y -2 "Battery ${b}%"
+}
+
+wifi_on() {
+    lipc-set-prop com.lab126.cmd wirelessEnable 1
+    i=0
+    while [ $i -lt $WIFI_TIMEOUT ]; do
+        [ "$(lipc-get-prop com.lab126.wifid cmState 2>/dev/null)" = "CONNECTED" ] && sleep 2 && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+wifi_off() {
+    lipc-set-prop com.lab126.cmd wirelessEnable 0
+}
+
+# Download to a temp file and only replace the cached copy if it's a real PNG.
+fetch_png() {
+    url="$1"; dest="$2"; tmp="$dest.tmp"
+    rm -f "$tmp"
+    if curl -fsS --max-time 30 --retry 2 -o "$tmp" "$url?t=$(date +%s)" &&
+       [ "$(head -c 8 "$tmp" | od -An -tx1 | tr -d ' \n')" = "89504e470d0a1a0a" ] &&
+       [ "$(wc -c < "$tmp")" -gt 5000 ]; then
+        mv "$tmp" "$dest"
+        return 0
+    fi
+    rm -f "$tmp"
+    return 1
+}
+
+cleanup() {
+    log "exiting to normal Kindle"
+    [ -w "$RTC" ] && echo 0 > "$RTC"
+    lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
+    lipc-set-prop com.lab126.cmd wirelessEnable "$WIFI_WAS" 2>/dev/null
+    rm -f "$PIDFILE"
+    [ -n "$FBINK" ] && "$FBINK" -q -c -f -m -y 20 "Returning to Kindle..."
+    start lab126_gui
+    exit 0
+}
+trap cleanup INT TERM
+
+log "starting (fbink=${FBINK:-none}, rtc=$RTC)"
+stop lab126_gui
+sleep 3
+lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
+
+while :; do
+    [ -f "$DIR/STOP" ] && rm -f "$DIR/STOP" && cleanup
+
+    now_min=$(uk_minutes)
+    if [ "$now_min" -ge "$DAY_START" ] && [ "$now_min" -lt "$DAY_END" ]; then
+        mode=day
+    else
+        mode=night
+    fi
+
+    if wifi_on; then
+        if [ "$mode" = day ]; then
+            if fetch_png "$DASH_URL" "$DIR/dashboard.png"; then
+                draw "$DIR/dashboard.png"
+                draw_battery
+                log "drew dashboard"
+            else
+                log "dashboard fetch failed; keeping previous image"
+            fi
+        else
+            fetch_png "$SLEEP_URL" "$DIR/sleep.png" || log "sleep fetch failed"
+        fi
+    else
+        log "wifi did not connect; keeping previous image"
+    fi
+    wifi_off
+
+    if [ "$mode" = night ] && [ -f "$DIR/sleep.png" ]; then
+        draw "$DIR/sleep.png"
+        log "drew sleep screen"
+    fi
+
+    # Seconds until the next wake: next half-hour slot by day, 06:30 overnight.
+    now_min=$(uk_minutes)
+    secs_into_min=$(date +%S); secs_into_min=${secs_into_min#0}
+    if [ "$now_min" -ge "$DAY_START" ] && [ "$now_min" -lt "$DAY_END" ]; then
+        next=$(( (now_min / INTERVAL + 1) * INTERVAL ))
+        [ "$next" -gt "$DAY_END" ] && next=$DAY_END
+    elif [ "$now_min" -lt "$DAY_START" ]; then
+        next=$DAY_START
+    else
+        next=$(( DAY_START + 1440 ))
+    fi
+    wait_s=$(( (next - now_min) * 60 - secs_into_min ))
+    [ "$wait_s" -lt 60 ] && wait_s=60
+    target=$(( $(date +%s) + wait_s ))
+    log "sleeping ${wait_s}s"
+
+    while [ "$(date +%s)" -lt "$target" ]; do
+        echo 0 > "$RTC"
+        echo "$target" > "$RTC"
+        t0=$(date +%s)
+        if echo mem > /sys/power/state 2>/dev/null; then
+            t1=$(date +%s)
+            # Woken well before the alarm by something other than an aborted suspend: power button = exit.
+            if [ $((t1 - t0)) -gt 10 ] && [ "$t1" -lt $((target - 60)) ]; then
+                log "woken early by user"
+                cleanup
+            fi
+            [ $((t1 - t0)) -le 10 ] && sleep 30
+        else
+            # Suspend refused (e.g. on USB power); idle instead.
+            sleep 60
+        fi
+    done
+done
