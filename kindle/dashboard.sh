@@ -65,7 +65,7 @@ battery() {
 draw() {
     img="$1"
     if [ -n "$FBINK" ]; then
-        "$FBINK" -q -c -f -g file="$img"
+        "$FBINK" -q -f -g file="$img"
     else
         eips -c
         eips -f -g "$img"
