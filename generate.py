@@ -396,7 +396,7 @@ def draw_forest(d, y, st, results, fixtures, leaders):
         y += 76
 
     if results:
-        form = results[-5:]
+        form = results[-6:]
         d.text((MARGIN, y + 8), "Form (PL, last %d)" % len(form), font=font(26), fill=DARK)
         x = MARGIN + 260
         for r in form:
