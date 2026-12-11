@@ -6,7 +6,9 @@ import json
 import math
 import os
 import sys
+import time
 import textwrap
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
@@ -52,10 +54,32 @@ def font(size, bold=False, condensed=False):
     return ImageFont.truetype(os.path.join(FONT_DIR, name), size)
 
 
-def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "kindle-dashboard/1.0"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return r.read()
+def fetch(url, retries=4):
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "kindle-dashboard/1.0 (+https://github.com/simeva/kindle-dashboard)"},
+    )
+    delay = 2
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (429, 500, 502, 503, 504) or attempt == retries - 1:
+                raise
+            wait = delay
+            ra = exc.headers.get("Retry-After") if exc.headers else None
+            if ra and ra.isdigit():
+                wait = max(wait, int(ra))
+            print("WARN %s returned %s; retry in %ss" % (url.split("?", 1)[0], exc.code, wait), file=sys.stderr)
+            time.sleep(wait)
+            delay *= 2
+        except (urllib.error.URLError, TimeoutError) as exc:
+            if attempt == retries - 1:
+                raise
+            print("WARN %s failed (%s); retry in %ss" % (url.split("?", 1)[0], exc, delay), file=sys.stderr)
+            time.sleep(delay)
+            delay *= 2
 
 
 def fetch_json(url):
@@ -644,7 +668,7 @@ def render_dashboard(now):
     draw_news(d, y + 16, news)
     draw_footer(d, now)
     ok = sum(x is not None for x in (wx, st, results, fixtures, leaders, england, news))
-    return img, ok
+    return img, ok, {"weather": wx is not None}
 
 
 def render_sleep():
@@ -668,9 +692,12 @@ def main():
     os.makedirs(args.out, exist_ok=True)
 
     now = datetime.now(UK)
-    dash, ok = render_dashboard(now)
+    dash, ok, flags = render_dashboard(now)
     if ok == 0:
         print("ERROR: every data source failed; not publishing", file=sys.stderr)
+        return 1
+    if not flags["weather"]:
+        print("ERROR: weather fetch failed; not publishing so the previous image stays live", file=sys.stderr)
         return 1
     save(dash, os.path.join(args.out, "dashboard.png"))
     save(render_sleep(), os.path.join(args.out, "sleep.png"))
