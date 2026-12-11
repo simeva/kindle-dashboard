@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
+import io
+
 from PIL import Image, ImageDraw, ImageFont
 
 W, H = 1072, 1448
@@ -39,6 +41,7 @@ URLS = {
     "eng_results": "https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/448/schedule",
     "eng_fixtures": "https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/448/schedule?fixture=true",
     "bbc": "https://feeds.bbci.co.uk/sport/football/teams/nottingham-forest/rss.xml",
+    "badge": "https://a.espncdn.com/i/teamlogos/soccer/500/393.png",
 }
 
 FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
@@ -257,6 +260,15 @@ def get_england():
     }
 
 
+def get_badge(size=150):
+    """Club crest flattened onto white as 8-bit grayscale (no alpha)."""
+    src = Image.open(io.BytesIO(fetch(URLS["badge"]))).convert("RGBA")
+    src.thumbnail((size, size), Image.LANCZOS)
+    flat = Image.new("RGB", src.size, (255, 255, 255))
+    flat.paste(src, mask=src.getchannel("A"))
+    return flat.convert("L")
+
+
 def get_headlines(n=3):
     root = ET.fromstring(fetch(URLS["bbc"]))
     items = []
@@ -459,8 +471,17 @@ def result_box(d, x, y, res):
         d.text((x + 23, y + 23), res, font=f, fill=BLACK, anchor="mm")
 
 
-def draw_forest(d, y, st, results, fixtures, leaders):
+def draw_england_flag(d, x, y, w=54, h=34):
+    d.rectangle([x, y, x + w, y + h], fill=WHITE, outline=BLACK, width=2)
+    bar = max(6, h // 5)
+    d.rectangle([x + w // 2 - bar // 2, y + 2, x + w // 2 + (bar - bar // 2), y + h - 2], fill=DARK)
+    d.rectangle([x + 2, y + h // 2 - bar // 2, x + w - 2, y + h // 2 + (bar - bar // 2)], fill=DARK)
+
+
+def draw_forest(img, d, y, st, results, fixtures, leaders, badge):
     y = section_title(d, y, "Nottingham Forest")
+    if badge is not None:
+        img.paste(badge, (W - MARGIN - badge.width, y - 6))
     if st:
         rank_f = font(120, bold=True)
         d.text((MARGIN - 4, y - 10), ordinal(st["rank"]), font=rank_f, fill=BLACK)
@@ -535,6 +556,7 @@ HA_NAMES = {"H": "Home", "A": "Away", "N": "Neutral"}
 
 
 def draw_england(d, y, eng):
+    draw_england_flag(d, MARGIN + d.textlength("ENGLAND MEN", font=font(30, bold=True)) + 16, y + 2)
     y = section_title(d, y, "England men")
     if not eng:
         return unavailable(d, y, "England")
@@ -603,6 +625,7 @@ def render_dashboard(now):
     fixtures = safe(get_fixtures)
     leaders = safe(get_leaders)
     england = safe(get_england)
+    badge = safe(get_badge)
     news = safe(get_headlines)
 
     img = Image.new("L", (W, H), WHITE)
@@ -610,7 +633,7 @@ def render_dashboard(now):
     y = 36
     y = draw_weather(d, y, wx)
     rule(d, y)
-    y = draw_forest(d, y + 16, st, results, fixtures, leaders)
+    y = draw_forest(img, d, y + 16, st, results, fixtures, leaders, badge)
     rule(d, y)
     y = draw_england(d, y + 16, england)
     rule(d, y)
