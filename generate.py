@@ -423,8 +423,8 @@ def draw_forest(d, y, st, results, fixtures, leaders):
             result_box(d, left, ry, r["res"])
             d.text((left + 62, ry - 2), "%s  %s" % (r["score"], fit(d, r["opp"], row, col_w - 210)),
                    font=row, fill=BLACK)
-            d.text((left + 62, ry + 36), "%s · %s" % (r["when"].strftime("%a %-d %b"),
-                                                      HA_NAMES[r["ha"]]),
+            d.text((left + 62, ry + 36), "%s · %s · %s" % (r["when"].strftime("%a %-d %b"),
+                                                           HA_NAMES[r["ha"]], r["comp"]),
                    font=small, fill=DARK)
     else:
         d.text((left, y0), "Unavailable", font=row, fill=MID)
