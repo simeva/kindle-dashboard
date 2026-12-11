@@ -581,12 +581,15 @@ def draw_england(d, y, eng):
     if eng["next"]:
         for i, f in enumerate(eng["next"]):
             ry = y + 34 + i * 36
-            opp = "%s (%s)" % (f["opp"], f["ha"])
-            d.text((right, ry), opp, font=rowb, fill=BLACK)
             when = f["when"].strftime("%-d %b") + ("" if f["tbc"] else f["when"].strftime(" %H:%M"))
-            x = right + d.textlength(opp, font=rowb) + 14
-            d.text((x, ry + 4), fit(d, "%s · %s" % (when, f["comp"]), small, right + col_w - 30 - x),
-                   font=small, fill=DARK)
+            meta = "%s · %s" % (when, f["comp"])
+            gap = 14
+            meta_w = d.textlength(meta, font=small)
+            suffix = " (%s)" % f["ha"]
+            name_max = right + col_w - 30 - right - gap - meta_w - d.textlength(suffix, font=rowb)
+            opp = fit(d, f["opp"], rowb, name_max) + suffix
+            d.text((right, ry), opp, font=rowb, fill=BLACK)
+            d.text((right + d.textlength(opp, font=rowb) + gap, ry + 4), meta, font=small, fill=DARK)
     else:
         d.text((right, y + 36), "None scheduled", font=row, fill=MID)
     return y + 144
