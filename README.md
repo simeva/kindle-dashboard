@@ -68,13 +68,22 @@ While it runs:
 
 Downloads use a cache-busting query string. A file is kept only if it is a real PNG larger than 5 KB. A failed download leaves the previous image on screen.
 
-Sleep uses the Kindle RTC (`powerd rtcWakeup` and `/sys/class/rtc/*/wakealarm`). If neither alarm can be armed, the script stays awake and checks the clock every 30 seconds. Suspending with no alarm would not return until the power button, and that button is also the way out of the dashboard.
+Sleep uses the sysfs RTC (`/sys/class/rtc/*/wakealarm`) only. `powerd rtcWakeup` is not used: on this Paperwhite it wakes the stock UI, which clears the screen to white and paints the “kindle” word and tree splash.
+
+While the dashboard runs, a background loop every 60 seconds reasserts screensaver prevention (`preventScreenSaver`, blanket disable, pillow disable — each is one-shot on 5.16+). If `webreaderd` or `browserd` is running, the loop stops only those processes (it never calls `framework stop` on a timer, which would clear the panel). After resume from suspend, the same holds apply and the last PNG is redrawn if needed.
+
+If the stock UI is running again after a wake, the script stops `lab126_gui` and redraws the last image. Stopping it while it is already stopped also clears the screen, so the script checks first.
+
+On exit (**Restore Kindle** or `/mnt/us/dashboard/STOP`), the script restores screensaver behaviour (preventScreenSaver off, blanket and pillow enabled again) before starting the normal Kindle UI.
+
+If the RTC alarm cannot be armed, the script stays awake and checks the clock every 30 seconds. Suspending with no alarm would not return until the power button, and that button is also the way out of the dashboard.
 
 **Leave the dashboard**
 
-- Press the power button while it is sleeping, or
-- run the **Restore Kindle** scriptlet ([`kindle/restore-kindle.sh`](kindle/restore-kindle.sh)), or
+- Run the **Restore Kindle** scriptlet ([`kindle/restore-kindle.sh`](kindle/restore-kindle.sh)), or
 - create `/mnt/us/dashboard/STOP`
+
+The power button wakes the device, but the Paperwhite also wakes by itself (the log has wakes at 14s, 22s and 42s with the alarm still many minutes away). Those used to be treated as “user pressed power”, which quit the dashboard and started the stock UI: a white flash, then the “kindle” word and tree. An early wake now stays on the dashboard and sleeps again until the scheduled time.
 
 Log: `/mnt/us/dashboard/dashboard.log` (rotated around 200 KB).
 
@@ -107,3 +116,5 @@ Check these in order.
 1. Open the [live page](https://simeva.github.io/kindle-dashboard/). If that timestamp is old, GitHub has not published. Look at the [Actions tab](https://github.com/simeva/kindle-dashboard/actions). A push to `main` or **Run workflow** publishes immediately. Scheduled runs can be missing for hours even when the workflow is enabled; that is GitHub’s scheduler, not the Kindle.
 2. If the live page is new and the Kindle is not, the device has not fetched it. It only tries on its half-hour wake between 06:30 and 23:00 UK, and only if Wi-Fi connects within 45 seconds. The footer on the image will match the live page once a fetch succeeds.
 3. If the screen never changes and the power button is the only way it reacts, it likely suspended without an RTC alarm. Relaunch **Dashboard** so it is running the current script, and check `dashboard.log` for `no rtc alarm` or `suspend refused`.
+4. If the panel shows the stock screensaver (clock, quotes, or covers) but the device still feels “alive”, the dashboard may still be running without holding the display. Relaunch **Dashboard** from the current script so blanket/pillow disable and the 60s watchdog are active. Look for `stopped webreader/browser daemon` in `dashboard.log` if a browser process was fighting the dashboard.
+5. If the panel flashes white and then shows the stock “kindle” and tree splash, the dashboard has quit and the Kindle UI is starting. Check `dashboard.log` for `exiting to normal Kindle`. Relaunch **Dashboard** from the current script. A line `woke early; staying on dashboard` means it woke early and did not quit.

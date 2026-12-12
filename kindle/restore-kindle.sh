@@ -29,6 +29,8 @@ for r in /sys/class/rtc/rtc1/wakealarm /sys/class/rtc/rtc0/wakealarm; do
 done
 
 lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
+lipc-set-prop -i com.lab126.blanket disable 0 2>/dev/null
+lipc-set-prop com.lab126.pillow disableEnablePillow enable 2>/dev/null
 lipc-set-prop com.lab126.cmd wirelessEnable 1 2>/dev/null
 
 [ -x "$FBINK" ] && "$FBINK" -q -c -f -m -y 20 "Restoring Kindle UI..."

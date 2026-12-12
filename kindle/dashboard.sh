@@ -4,8 +4,9 @@
 # DontUseFBInk
 
 # Low-power e-ink dashboard for Kindle Paperwhite 4 (5.18.x, SpiderCat).
-# Exit: press the power button while the dashboard is sleeping,
-# or open the "Restore Kindle" scriptlet, or create /mnt/us/dashboard/STOP.
+# Exit: open the "Restore Kindle" scriptlet, or create /mnt/us/dashboard/STOP.
+# The power button also wakes the device, but so do other timers, so a short
+# wake must not be treated as "user wants the Kindle UI back".
 
 BASE_URL="https://simeva.github.io/kindle-dashboard"
 DASH_URL="$BASE_URL/dashboard.png"
@@ -21,6 +22,7 @@ DIR=/mnt/us/dashboard
 LOG="$DIR/dashboard.log"
 PIDFILE=/tmp/kindle-dashboard.pid
 CLEANING=0
+WATCHDOG_PID=""
 
 mkdir -p "$DIR"
 
@@ -74,14 +76,87 @@ battery() {
     echo "$b"
 }
 
+LAST_IMG=""
+
 draw() {
     img="$1"
+    LAST_IMG="$img"
     if [ -n "$FBINK" ]; then
         "$FBINK" -q -f -g file="$img"
     else
         eips -c
         eips -f -g "$img"
     fi
+}
+
+redraw_last() {
+    [ -n "$LAST_IMG" ] && [ -f "$LAST_IMG" ] || return 1
+    draw "$LAST_IMG"
+    [ "$mode" = day ] && draw_battery
+}
+
+# On 5.16+, preventScreenSaver alone is not enough; blanket (and often pillow)
+# must be disabled too. Each is one-shot and must be reasserted periodically.
+hold_display() {
+    lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
+    lipc-set-prop -i com.lab126.blanket disable 1 2>/dev/null
+    lipc-set-prop com.lab126.pillow disableEnablePillow disable 2>/dev/null
+}
+
+release_display() {
+    lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
+    lipc-set-prop -i com.lab126.blanket disable 0 2>/dev/null
+    lipc-set-prop com.lab126.pillow disableEnablePillow enable 2>/dev/null
+}
+
+# webreaderd/browserd respawn and can trigger the stock screensaver; only stop
+# when pgrep sees them — never call framework stop on a timer (clears the panel).
+stop_reader_procs() {
+    stopped=0
+    if pgrep -f webreaderd >/dev/null 2>&1; then
+        stop webreaderd 2>/dev/null
+        initctl stop webreaderd 2>/dev/null
+        stopped=1
+    fi
+    if pgrep -f browserd >/dev/null 2>&1; then
+        stop browserd 2>/dev/null
+        initctl stop browserd 2>/dev/null
+        stopped=1
+    fi
+    [ "$stopped" = 1 ] && log "stopped webreader/browser daemon"
+}
+
+display_watchdog() {
+    while :; do
+        hold_display
+        stop_reader_procs
+        sleep 60
+    done
+}
+
+start_display_watchdog() {
+    [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null
+    display_watchdog &
+    WATCHDOG_PID=$!
+}
+
+stop_display_watchdog() {
+    [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null
+    WATCHDOG_PID=""
+}
+
+# "stop" clears the panel even if the UI is already stopped. Only stop
+# lab126_gui when it is actually running. Do not set powerd rtcWakeup: on this
+# firmware it wakes the stock UI (white flash, kindle + tree splash).
+quiet_ui() {
+    hold_display
+    if initctl status lab126_gui 2>/dev/null | grep -q "start/running"; then
+        log "stock UI is up; stopping it"
+        stop lab126_gui 2>/dev/null
+        initctl stop lab126_gui 2>/dev/null
+        return 0
+    fi
+    return 1
 }
 
 draw_battery() {
@@ -119,7 +194,7 @@ fetch_png() {
 }
 
 restore_gui() {
-    lipc-set-prop com.lab126.powerd preventScreenSaver 0 2>/dev/null
+    release_display
     # Try every known way to bring the Kindle UI back on 5.18.x.
     start lab126_gui 2>/dev/null
     sleep 1
@@ -136,6 +211,7 @@ cleanup() {
     CLEANING=1
     trap - EXIT INT TERM HUP
     log "exiting to normal Kindle"
+    stop_display_watchdog
     [ -n "$RTC" ] && [ -w "$RTC" ] && echo 0 > "$RTC"
     lipc-set-prop com.lab126.cmd wirelessEnable "$WIFI_WAS" 2>/dev/null
     rm -f "$PIDFILE" "$DIR/STOP"
@@ -147,9 +223,13 @@ cleanup() {
 trap cleanup EXIT INT TERM HUP
 
 log "starting (fbink=${FBINK:-none}, rtc=${RTC:-none}, pid=$$)"
+# First launch: the stock UI is up. Stop it once, then never stop it unless it returns.
+lipc-set-prop -i com.lab126.powerd rtcWakeup 0 2>/dev/null
 stop lab126_gui 2>/dev/null
+initctl stop lab126_gui 2>/dev/null
 sleep 3
-lipc-set-prop com.lab126.powerd preventScreenSaver 1 2>/dev/null
+hold_display
+start_display_watchdog
 
 while :; do
     [ -f "$DIR/STOP" ] && cleanup
@@ -206,12 +286,9 @@ while :; do
         remaining=$(( target - $(date +%s) ))
         [ "$remaining" -lt 1 ] && break
 
-        # Kindle-native wake + sysfs RTC. Without a wake source, deep sleep never returns.
+        # Sysfs RTC only. powerd rtcWakeup brings the stock splash back.
+        # Without a wake source, deep sleep never returns.
         armed=0
-        if lipc-set-prop -i com.lab126.powerd rtcWakeup "$target" 2>/dev/null; then
-            armed=1
-            log "armed powerd rtcWakeup for ${remaining}s"
-        fi
         if [ -n "$RTC" ] && [ -w "$RTC" ]; then
             echo 0 > "$RTC" 2>/dev/null
             # Relative wake is more reliable than absolute epoch on some Kindles.
@@ -235,10 +312,15 @@ while :; do
             t1=$(date +%s)
             slept=$((t1 - t0))
             log "woke after ${slept}s (target remaining $((target - t1))s)"
-            # Woken well before the alarm: power button = exit.
-            if [ "$slept" -gt 10 ] && [ "$t1" -lt $((target - 60)) ]; then
-                log "woken early by user"
-                cleanup
+            hold_display
+            # Resume can repaint the stock splash or screensaver. Cover if needed.
+            if quiet_ui; then
+                redraw_last
+            elif [ "$slept" -gt 10 ] && [ "$t1" -lt $((target - 60)) ]; then
+                # Not the power button. Logs show wakes at 14s, 22s and 42s with
+                # the alarm still far off; exiting here starts the kindle/tree splash.
+                log "woke early; staying on dashboard"
+                redraw_last || true
             fi
             # Suspend aborted immediately (USB power, etc.).
             if [ "$slept" -le 10 ]; then
