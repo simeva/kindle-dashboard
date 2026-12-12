@@ -126,11 +126,31 @@ stop_reader_procs() {
     [ "$stopped" = 1 ] && log "stopped webreader/browser daemon"
 }
 
+# Laying the Paperwhite flat presses the power button on the bottom edge.
+# That asks powerd for the screensaver. preventScreenSaver vetoes one press,
+# so keep it armed and put our image back if a request gets through.
+screensaver_requested() {
+    t0=$(date +%s)
+    lipc-wait-event -s 5 com.lab126.powerd goingToScreenSaver >/dev/null 2>&1
+    rc=$?
+    t1=$(date +%s)
+    # A missing event name returns immediately. Don't spin the CPU.
+    if [ $((t1 - t0)) -lt 2 ]; then
+        sleep 5
+        return 1
+    fi
+    return $rc
+}
+
 display_watchdog() {
     while :; do
         hold_display
         stop_reader_procs
-        sleep 60
+        if screensaver_requested; then
+            log "screensaver requested (power button); redrawing"
+            hold_display
+            redraw_last || true
+        fi
     done
 }
 
@@ -308,6 +328,7 @@ while :; do
         fi
 
         t0=$(date +%s)
+        hold_display
         if echo mem > /sys/power/state 2>/dev/null; then
             t1=$(date +%s)
             slept=$((t1 - t0))

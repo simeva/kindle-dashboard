@@ -44,9 +44,41 @@ jobs:
     steps:
       - id: deploy
         uses: actions/deploy-pages@v5
-      # GitHub disables scheduled workflows after 60 days without repo activity; re-enabling resets that.
+
+  # GitHub's own cron often never fires. After a successful publish, wait 15 minutes
+  # and start the next run, through 06:00–23:00 UK. One run in the morning (cron,
+  # a push, or a manual run) keeps the rest of the day going.
+  chain:
+    needs: deploy
+    if: success()
+    runs-on: ubuntu-latest
+    steps:
       - name: Keep schedule alive
-        if: github.event_name == 'schedule'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/dashboard.yml/enable" || true
+      - name: Queue the next daytime render
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          hour=$(TZ=Europe/London date +%-H)
+          if [ "$hour" -ge 23 ] || [ "$hour" -lt 6 ]; then
+            echo "Outside 06:00–23:00 UK; not chaining"
+            exit 0
+          fi
+          echo "Waiting 15 minutes before the next render"
+          sleep 900
+          hour=$(TZ=Europe/London date +%-H)
+          if [ "$hour" -ge 23 ] || [ "$hour" -lt 6 ]; then
+            echo "Daytime ended while waiting; not chaining"
+            exit 0
+          fi
+          busy=$(gh run list --workflow dashboard.yml --limit 30 --json status \
+            --jq '[.[] | select(.status=="queued" or .status=="in_progress" or .status=="waiting" or .status=="pending")] | length')
+          echo "active runs including this one: $busy"
+          if [ "$busy" -gt 1 ]; then
+            echo "Another run is already active; not chaining"
+            exit 0
+          fi
+          gh workflow run dashboard.yml --ref main
