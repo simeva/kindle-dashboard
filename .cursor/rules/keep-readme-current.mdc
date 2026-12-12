@@ -1,0 +1,23 @@
+---
+description: Update README.md when dashboard behavior, schedule, or device flow changes
+alwaysApply: true
+---
+
+# Keep the README current
+
+`README.md` is the operating notes for this repo. Update it in the same change as the behavior it describes.
+
+Update the README when you change any of these:
+
+- `.github/workflows/dashboard.yml` — triggers, cron, deploy, or the 60-day schedule keepalive
+- `kindle/dashboard.sh` or `kindle/restore-kindle.sh` — wake times, sleep, Wi-Fi, download, or how to exit
+- `generate.py` — image size, sections, data sources, or when a render is allowed to publish
+- the live Pages URL or what gets written under `public/`
+
+Match the README to the code. Do not leave a schedule, path, or failure mode in the README that the change just made untrue.
+
+```markdown
+<!-- ❌ BAD: cron moved to :07/:37 but README still says :20/:50 -->
+
+<!-- ✅ GOOD: the Schedule table lists the minutes and hours now in dashboard.yml -->
+```
