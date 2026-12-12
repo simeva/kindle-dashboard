@@ -202,14 +202,32 @@ while :; do
     log "sleeping ${wait_s}s (rtc=${RTC:-none})"
 
     while [ "$(date +%s)" -lt "$target" ]; do
+        [ -f "$DIR/STOP" ] && cleanup
         remaining=$(( target - $(date +%s) ))
         [ "$remaining" -lt 1 ] && break
 
+        # Kindle-native wake + sysfs RTC. Without a wake source, deep sleep never returns.
+        armed=0
+        if lipc-set-prop -i com.lab126.powerd rtcWakeup "$target" 2>/dev/null; then
+            armed=1
+            log "armed powerd rtcWakeup for ${remaining}s"
+        fi
         if [ -n "$RTC" ] && [ -w "$RTC" ]; then
             echo 0 > "$RTC" 2>/dev/null
             # Relative wake is more reliable than absolute epoch on some Kindles.
-            echo "+$remaining" > "$RTC" 2>/dev/null || echo "$target" > "$RTC" 2>/dev/null
-            log "armed rtc +${remaining}s"
+            if echo "+$remaining" > "$RTC" 2>/dev/null || echo "$target" > "$RTC" 2>/dev/null; then
+                armed=1
+                log "armed sysfs rtc +${remaining}s"
+            fi
+        fi
+
+        if [ "$armed" = 0 ]; then
+            # No RTC alarm: do not suspend (would hang until the power button, which exits).
+            chunk=$remaining
+            [ "$chunk" -gt 30 ] && chunk=30
+            log "no rtc alarm; idling ${chunk}s of ${remaining}s"
+            sleep "$chunk"
+            continue
         fi
 
         t0=$(date +%s)

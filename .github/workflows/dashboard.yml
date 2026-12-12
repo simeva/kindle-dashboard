@@ -3,7 +3,10 @@ name: Render dashboard
 on:
   schedule:
     # UTC. Covers 06:30–23:00 UK in both GMT and BST; the Kindle decides when to show the sleep screen.
-    - cron: "20,50 5-22 * * *"
+    # Off-peak minutes (:07/:37) avoid the top-of-hour / :20/:30/:50 rush where GitHub often skips crons.
+    # A second offset cron is a backup when the primary slot is dropped under load.
+    - cron: "7,37 5-22 * * *"
+    - cron: "18,48 5-22 * * *"
   workflow_dispatch:
   push:
     branches: [main]
