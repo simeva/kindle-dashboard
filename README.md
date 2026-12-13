@@ -33,7 +33,7 @@ It runs when:
 
 Each run installs Pillow, runs `python generate.py --out public`, and deploys `public/` to GitHub Pages.
 
-GitHub often never starts the scheduled runs (today the only one was 08:57 UTC, then nothing until a manual run at 20:23). After a successful deploy, the workflow waits 15 minutes and starts the next run itself, from 06:00 to 23:00 UK. A single morning run — cron, a push, or **Run workflow** — carries the rest of the day. It does not start another run if one is already queued.
+GitHub often never starts the scheduled runs. After a successful deploy, the workflow waits 15 minutes and starts the next run itself through the UK day. The next-run call has to name the repository; without that it fails and the chain stops. Before 06:00 or after 23:00 it waits until 06:00 instead of stopping, in chunks of at most 5 hours. It does not start another run if one is already queued.
 
 **Schedule (UTC).** Two crons, so a dropped slot still has a backup about ten minutes later. These are only the spark; the 15-minute chain does the regular updates:
 

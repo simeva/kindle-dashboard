@@ -45,40 +45,62 @@ jobs:
       - id: deploy
         uses: actions/deploy-pages@v5
 
-  # GitHub's own cron often never fires. After a successful publish, wait 15 minutes
-  # and start the next run, through 06:00–23:00 UK. One run in the morning (cron,
-  # a push, or a manual run) keeps the rest of the day going.
+  # GitHub's cron often never fires, and a 15-minute chain must name the repo:
+  # this job has no checkout, and `gh workflow run` otherwise exits with
+  # "failed to determine base repo". Before 06:00 or after 23:00, wait until
+  # 06:00 UK (in chunks of at most 5 hours) instead of stopping.
   chain:
     needs: deploy
     if: success()
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     steps:
       - name: Keep schedule alive
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/dashboard.yml/enable" || true
-      - name: Queue the next daytime render
+      - name: Queue the next render
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -e
+          repo="${GITHUB_REPOSITORY}"
+          dispatch() {
+            busy=$(gh run list --repo "$repo" --workflow dashboard.yml --limit 30 --json status \
+              --jq '[.[] | select(.status=="queued" or .status=="in_progress" or .status=="waiting" or .status=="pending")] | length')
+            echo "active runs including this one: $busy"
+            if [ "$busy" -gt 1 ]; then
+              echo "Another run is already active; not chaining"
+              exit 0
+            fi
+            gh workflow run dashboard.yml --repo "$repo" --ref main
+          }
           hour=$(TZ=Europe/London date +%-H)
-          if [ "$hour" -ge 23 ] || [ "$hour" -lt 6 ]; then
-            echo "Outside 06:00–23:00 UK; not chaining"
-            exit 0
+          if [ "$hour" -ge 6 ] && [ "$hour" -lt 23 ]; then
+            echo "Waiting 15 minutes before the next render"
+            sleep 900
+            hour=$(TZ=Europe/London date +%-H)
+            if [ "$hour" -ge 6 ] && [ "$hour" -lt 23 ]; then
+              dispatch
+              exit 0
+            fi
+            echo "Daytime ended during the wait; bridging to 06:00 UK"
+          else
+            echo "Outside daytime; bridging to 06:00 UK"
           fi
-          echo "Waiting 15 minutes before the next render"
-          sleep 900
-          hour=$(TZ=Europe/London date +%-H)
-          if [ "$hour" -ge 23 ] || [ "$hour" -lt 6 ]; then
-            echo "Daytime ended while waiting; not chaining"
-            exit 0
+          now=$(TZ=Europe/London date +%s)
+          target=$(TZ=Europe/London date -d 'today 06:00' +%s)
+          if [ "$now" -ge "$target" ]; then
+            target=$(TZ=Europe/London date -d 'tomorrow 06:00' +%s)
           fi
-          busy=$(gh run list --workflow dashboard.yml --limit 30 --json status \
-            --jq '[.[] | select(.status=="queued" or .status=="in_progress" or .status=="waiting" or .status=="pending")] | length')
-          echo "active runs including this one: $busy"
-          if [ "$busy" -gt 1 ]; then
-            echo "Another run is already active; not chaining"
-            exit 0
+          wait=$((target - now))
+          cap=18000
+          if [ "$wait" -gt "$cap" ]; then
+            echo "Sleeping ${cap}s of ${wait}s, then handing off"
+            sleep "$cap"
+          else
+            echo "Sleeping ${wait}s until 06:00 UK"
+            sleep "$wait"
+            sleep 20
           fi
-          gh workflow run dashboard.yml --ref main
+          dispatch
